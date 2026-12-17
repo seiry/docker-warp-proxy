@@ -2,9 +2,11 @@ name: docker-ci
 
 permissions:
   contents: read
-  packages: write
 
 on:
+  pull_request:
+  push:
+    branches: [main]
   release:
     types: [published]
   workflow_dispatch:
@@ -15,12 +17,46 @@ on:
         type: string
 
 jobs:
-  docker:
-    runs-on: ubuntu-latest
+  e2e:
+    name: e2e (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       -
         name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
+      -
+        name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+      -
+        name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: cloudflare-warp-proxy:e2e
+      -
+        name: Run every published compose file against the image
+        run: test/e2e.sh cloudflare-warp-proxy:e2e
+
+  docker:
+    needs: e2e
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@v7
       -
         name: Set up QEMU
         uses: docker/setup-qemu-action@v4

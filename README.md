@@ -147,6 +147,20 @@ gateway=off
 ```
 
 
+## interface stability tests
+
+Every pull request, push to `main` and release runs `test/e2e.sh` on amd64 and arm64 before
+anything is pushed. It starts the image with `docker-compose.yml` and with each file in
+`test/fixtures/` (frozen copies of the compose files users have copied from this README, plus a
+quoted `LICENSE='...'`), and checks that port 40000 serves SOCKS5 (`socks5h` and `socks5`) and
+HTTP `CONNECT` with `warp=on`, both on first start and after a container restart. A change that
+would break an existing user's config fails there. Add a fixture, never edit one, when a new
+documented config appears.
+
+```sh
+docker build -t cloudflare-warp-proxy:e2e . && test/e2e.sh cloudflare-warp-proxy:e2e
+```
+
 ## notes
 
 * new version of cloudflare warp (rust version), now only allow using `MASQUE` protocol in proxy mode. With this error message if you try to use `WireGuard` 

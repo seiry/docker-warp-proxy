@@ -1,0 +1,4 @@
+services:
+  cloudflare-warp-proxy:
+    image: ${E2E_IMAGE:?set E2E_IMAGE to the image under test}
+    pull_policy: never

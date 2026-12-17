@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Runs an image against every compose file users may have copied from this repo and checks
+# that the proxy contract still holds. Usage: test/e2e.sh <image>
+set -euo pipefail
+
+IMAGE=${1:?usage: test/e2e.sh <image>}
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+PROXY=127.0.0.1:40000
+READY_TIMEOUT=${READY_TIMEOUT:-180}
+SERVICE=cloudflare-warp-proxy
+export E2E_IMAGE=$IMAGE
+
+COMPOSE_FILES=("$ROOT/docker-compose.yml" "$ROOT"/test/fixtures/*.yml)
+compose=()
+
+cleanup() {
+	local status=$?
+	((${#compose[@]})) || exit "$status"
+	((status == 0)) || "${compose[@]}" logs --no-color
+	"${compose[@]}" down -v >/dev/null 2>&1 || true
+	exit "$status"
+}
+trap cleanup EXIT
+
+fail() {
+	echo "FAIL $*" >&2
+	exit 1
+}
+
+trace() {
+	curl -fsS --max-time 20 -x "$1" https://www.cloudflare.com/cdn-cgi/trace
+}
+
+expect_warp_on() {
+	local proxy=$1 out
+	out=$(trace "$proxy") || fail "$proxy: request through the proxy failed"
+	grep -qx 'warp=on' <<<"$out" || fail "$proxy: traffic does not leave through WARP"$'\n'"$out"
+	echo "ok   $proxy"
+}
+
+wait_ready() {
+	local deadline=$((SECONDS + READY_TIMEOUT))
+	until grep -qx 'warp=on' <<<"$(trace "socks5h://$PROXY" 2>/dev/null)"; do
+		((SECONDS < deadline)) || return 1
+		sleep 3
+	done
+}
+
+check_proxy_modes() {
+	expect_warp_on "socks5h://$PROXY"
+	expect_warp_on "socks5://$PROXY"
+	expect_warp_on "http://$PROXY"
+}
+
+check_image_contract() {
+	local ports entrypoint
+	ports=$(docker image inspect -f '{{json .Config.ExposedPorts}}' "$IMAGE")
+	entrypoint=$(docker image inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")
+	grep -q '"40000/tcp"' <<<"$ports" || fail "image no longer exposes 40000/tcp: $ports"
+	[[ $entrypoint == '["/entrypoint.sh"]' ]] || fail "image entrypoint changed: $entrypoint"
+	echo "ok   image exposes 40000/tcp, entrypoint /entrypoint.sh"
+}
+
+run_compose_file() {
+	local file=$1
+	compose=(docker compose -p "warp-e2e" -f "$file" -f "$ROOT/test/image.override.yml")
+
+	echo "---- ${file#"$ROOT"/}"
+	grep -qx "$SERVICE" <<<"$(docker compose -f "$file" config --services)" || fail "$file has no service $SERVICE"
+	"${compose[@]}" up -d
+
+	wait_ready || fail "proxy not ready after ${READY_TIMEOUT}s"
+	check_proxy_modes
+
+	"${compose[@]}" restart
+	wait_ready || fail "proxy not ready after a restart (${READY_TIMEOUT}s)"
+	echo "ok   proxy is back after a restart"
+	check_proxy_modes
+
+	"${compose[@]}" down -v
+	compose=()
+}
+
+check_image_contract
+for file in "${COMPOSE_FILES[@]}"; do
+	run_compose_file "$file"
+done
+echo "all ${#COMPOSE_FILES[@]} compose files passed"
