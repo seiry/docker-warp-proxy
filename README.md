@@ -75,7 +75,8 @@ The proxy runs nothing else: traced through registration, connect, proxy traffic
 `registration license`, `warp-svc` and `warp-cli` start no other program. In Zero Trust,
 installing the organization's root certificate into the container's system trust store runs
 `update-ca-certificates`, which this image does not have; that store is only used by programs
-inside the container, not by clients of the proxy.
+inside the container, not by clients of the proxy, and the health check (in both images) probes
+over plain HTTP so it does not depend on it.
 
 ## managed deployment (Zero Trust)
 

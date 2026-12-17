@@ -8,6 +8,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PROXY=127.0.0.1:40000
 READY_TIMEOUT=${READY_TIMEOUT:-180}
 SERVICE=cloudflare-warp-proxy
+HEALTHCHECK='CMD-SHELL curl -fsS http://www.cloudflare.com/cdn-cgi/trace -x socks5h://127.0.0.1:40000 >/dev/null || exit 1'
 export E2E_IMAGE=$IMAGE
 
 COMPOSE_FILES=("$ROOT/docker-compose.yml" "$ROOT"/test/fixtures/*.yml)
@@ -50,7 +51,8 @@ expect_healthy() {
 	local container health deadline=$((SECONDS + READY_TIMEOUT))
 	container=$("${compose[@]}" ps -q "$SERVICE")
 	until health=$(docker inspect -f '{{.State.Health.Status}}' "$container") && [[ $health == healthy ]]; do
-		[[ $health != unhealthy ]] || fail "container reports unhealthy"
+		[[ $health != unhealthy ]] ||
+			fail "container reports unhealthy: $(docker inspect -f '{{json .State.Health.Log}}' "$container")"
 		((SECONDS < deadline)) || fail "container not healthy after ${READY_TIMEOUT}s (status: $health)"
 		sleep 3
 	done
@@ -64,12 +66,15 @@ check_proxy_modes() {
 }
 
 check_image_contract() {
-	local ports entrypoint
+	local ports entrypoint healthcheck
 	ports=$(docker image inspect -f '{{json .Config.ExposedPorts}}' "$IMAGE")
 	entrypoint=$(docker image inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")
+	healthcheck=$(docker image inspect -f '{{if .Config.Healthcheck}}{{join .Config.Healthcheck.Test " "}}{{end}}' "$IMAGE" | tr -s ' ')
 	grep -q '"40000/tcp"' <<<"$ports" || fail "image no longer exposes 40000/tcp: $ports"
 	[[ $entrypoint == '["/entrypoint.sh"]' ]] || fail "image entrypoint changed: $entrypoint"
-	echo "ok   image exposes 40000/tcp, entrypoint /entrypoint.sh"
+	[[ $healthcheck == "$HEALTHCHECK" ]] ||
+		fail "image healthcheck changed: $healthcheck"$'\n'"Every image variant (Dockerfile targets) must keep $HEALTHCHECK: it depends on nothing inside the image but curl, so the variants report health alike."
+	echo "ok   image exposes 40000/tcp, entrypoint /entrypoint.sh, the shared healthcheck"
 }
 
 run_compose_file() {
