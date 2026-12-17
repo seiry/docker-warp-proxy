@@ -53,6 +53,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     steps:
       -
         name: Checkout
@@ -99,3 +101,20 @@ jobs:
           platforms: linux/amd64,linux/arm64
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      # Storage records exist only for organization-owned repos; this one is user-owned.
+      -
+        name: Attest build provenance (GHCR)
+        uses: actions/attest@v4
+        with:
+          subject-name: ghcr.io/${{ github.repository_owner }}/cloudflare-warp-proxy
+          subject-digest: ${{ steps.docker_build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+      -
+        name: Attest build provenance (Docker Hub)
+        uses: actions/attest@v4
+        with:
+          subject-name: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/cloudflare-warp-proxy
+          subject-digest: ${{ steps.docker_build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false

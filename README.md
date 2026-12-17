@@ -147,6 +147,18 @@ gateway=off
 ```
 
 
+## verifying an image
+
+Release and per-PR images are built by this repo's `docker-ci` workflow and signed with its
+identity through [artifact attestations](https://docs.github.com/en/actions/concepts/security/artifact-attestations)
+(Sigstore, public transparency log). The attestation is stored next to the image on both
+registries, so an image can be traced to the commit and run that built it:
+
+```sh
+gh attestation verify oci://ghcr.io/seiry/cloudflare-warp-proxy:latest -R seiry/docker-warp-proxy
+gh attestation verify oci://docker.io/seiry/cloudflare-warp-proxy:latest -R seiry/docker-warp-proxy
+```
+
 ## interface stability tests
 
 Every pull request, push to `main` and release runs `test/e2e.sh` on amd64 and arm64 before
