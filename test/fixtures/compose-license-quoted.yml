@@ -1,0 +1,13 @@
+services:
+  cloudflare-warp-proxy:
+    image: seiry/cloudflare-warp-proxy
+    network_mode: bridge
+    ports:
+      - 40000:40000
+    restart: unless-stopped
+    environment:
+      - LICENSE='not-a-real-license-key'
+    logging:
+      driver: json-file
+      options:
+        max-size: 1m

@@ -1,6 +1,7 @@
 # docker-warp-proxy
 
-Docker image to run Cloudflare Warp in proxy mode. Image is rebuilt and updated every day.
+Docker image to run Cloudflare Warp in proxy mode, on Debian 13 (trixie). A new image is built
+for each release of this repo, from the `cloudflare-warp` package current at that time.
 
 [![docker-ci](https://github.com/seiry/docker-warp-proxy/actions/workflows/docker-ci.yml/badge.svg)](https://github.com/seiry/docker-warp-proxy/actions/workflows/docker-ci.yml)
 
@@ -145,6 +146,37 @@ gateway=off
 ...
 ```
 
+
+## verifying an image
+
+Release and per-PR images are built by this repo's `docker-ci` workflow and signed with its
+identity through [artifact attestations](https://docs.github.com/en/actions/concepts/security/artifact-attestations)
+(Sigstore, public transparency log). The attestation is stored next to the image on both
+registries, so an image can be traced to the commit and run that built it:
+
+```sh
+gh attestation verify oci://ghcr.io/seiry/cloudflare-warp-proxy:latest -R seiry/docker-warp-proxy
+gh attestation verify oci://docker.io/seiry/cloudflare-warp-proxy:latest -R seiry/docker-warp-proxy
+```
+
+## interface stability tests
+
+Every pull request, push to `main` and release runs `test/e2e.sh` on amd64 and arm64 before
+anything is pushed. It starts the image with `docker-compose.yml` and with each file in
+`test/fixtures/` (frozen copies of the compose files users have copied from this README, plus a
+quoted `LICENSE='...'`), and checks that port 40000 serves SOCKS5 (`socks5h` and `socks5`) and
+HTTP `CONNECT` with `warp=on`, both on first start and after a container restart. A change that
+would break an existing user's config fails there. Add a fixture, never edit one, when a new
+documented config appears.
+
+A release tests the image it publishes: each runner pushes its build by digest, untagged, and
+runs `test/e2e.sh` on that digest; tags are added only after every architecture passed. A failed
+run leaves an untagged digest and moves no tag. `latest` and `beta` move only on a published
+release; a manual run publishes `pr-<n>` only.
+
+```sh
+docker build -t cloudflare-warp-proxy:e2e . && test/e2e.sh cloudflare-warp-proxy:e2e
+```
 
 ## notes
 

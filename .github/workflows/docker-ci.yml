@@ -2,9 +2,11 @@ name: docker-ci
 
 permissions:
   contents: read
-  packages: write
 
 on:
+  pull_request:
+  push:
+    branches: [main]
   release:
     types: [published]
   workflow_dispatch:
@@ -14,19 +16,154 @@ on:
         required: true
         type: string
 
+env:
+  PUBLISH: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}
+  DOCKERHUB_IMAGE: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/cloudflare-warp-proxy
+  GHCR_IMAGE: ghcr.io/${{ github.repository_owner }}/cloudflare-warp-proxy
+  # latest and beta move only on a published release; a manual run publishes pr-<n> and nothing else.
+  META_FLAVOR: latest=false
+  META_TAGS: |
+    type=semver,pattern={{version}},enable=${{ github.event_name == 'release' }}
+    type=raw,value=beta,enable=${{ github.event_name == 'release' && contains(github.ref_name, 'beta') }}
+    type=raw,value=latest,enable=${{ github.event_name == 'release' && !contains(github.ref_name, 'beta') }}
+    type=raw,value=pr-${{ github.event.inputs.pr }},enable=${{ github.event_name == 'workflow_dispatch' }}
+
 jobs:
-  docker:
-    runs-on: ubuntu-latest
+  # Each architecture is built once on its own native runner. A publishing run pushes it by digest,
+  # untagged, and tests that digest; the publish job tags it only after every architecture passed.
+  build:
+    name: build and e2e (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
     steps:
       -
         name: Checkout
-        uses: actions/checkout@v6
-      -
-        name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
+        uses: actions/checkout@v7
       -
         name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
+      -
+        name: Build image
+        if: env.PUBLISH != 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: cloudflare-warp-proxy:e2e
+      -
+        name: Docker meta
+        if: env.PUBLISH == 'true'
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: |
+            ${{ env.DOCKERHUB_IMAGE }}
+            ${{ env.GHCR_IMAGE }}
+          flavor: ${{ env.META_FLAVOR }}
+          tags: ${{ env.META_TAGS }}
+      -
+        name: Login to DockerHub
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      -
+        name: Login to GHCR
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      -
+        name: Build and push by digest, untagged
+        if: env.PUBLISH == 'true'
+        id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: false
+          outputs: type=image,"name=${{ env.DOCKERHUB_IMAGE }},${{ env.GHCR_IMAGE }}",push-by-digest=true,name-canonical=true,push=true
+      -
+        name: Run every published compose file against the image
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          image=cloudflare-warp-proxy:e2e
+          if [ -n "$DIGEST" ]; then
+            image="$GHCR_IMAGE@$DIGEST"
+            docker pull -q "$image"
+          fi
+          test/e2e.sh "$image"
+      -
+        name: Export digest
+        if: env.PUBLISH == 'true'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+      -
+        name: Upload digest
+        if: env.PUBLISH == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: digests-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      -
+        name: Download digests
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-*
+          merge-multiple: true
+      -
+        name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+      -
+        name: Docker meta
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: |
+            ${{ env.DOCKERHUB_IMAGE }}
+            ${{ env.GHCR_IMAGE }}
+          flavor: ${{ env.META_FLAVOR }}
+          tags: ${{ env.META_TAGS }}
+      -
+        name: Only a release moves latest or beta
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != release ] &&
+            jq -e '[.tags[] | select(test(":pr-[^:]+$") | not)] | length > 0' <<<"$DOCKER_METADATA_OUTPUT_JSON" >/dev/null; then
+            echo "::error::A $GITHUB_EVENT_NAME run may publish pr-<n> tags only, got: $(jq -c .tags <<<"$DOCKER_METADATA_OUTPUT_JSON"). Gate the tag rule in META_TAGS on github.event_name == 'release'."
+            exit 1
+          fi
       -
         name: Login to DockerHub
         uses: docker/login-action@v4
@@ -41,25 +178,32 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       -
-        name: Docker meta
-        id: meta
-        uses: docker/metadata-action@v6
-        with:
-          images: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/cloudflare-warp-proxy
-            ghcr.io/${{ github.repository_owner }}/cloudflare-warp-proxy
-          tags: |
-            type=semver,pattern={{version}}
-            type=raw,value=beta,enable=${{ github.event_name == 'release' && contains(github.ref_name, 'beta') }}
-            type=raw,value=latest,enable=${{ github.event_name == 'release' && !contains(github.ref_name, 'beta') }}
-            type=raw,value=pr-${{ github.event.inputs.pr }},enable=${{ github.event_name == 'workflow_dispatch' }}
+        name: Create and push the multi-arch index
+        id: index
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          for pair in "dockerhub=$DOCKERHUB_IMAGE" "ghcr=$GHCR_IMAGE"; do
+            key=${pair%%=*} image=${pair#*=}
+            mapfile -t tags < <(jq -r --arg i "$image:" '.tags[] | select(startswith($i)) | "--tag=" + .' <<<"$DOCKER_METADATA_OUTPUT_JSON")
+            sources=()
+            for digest in *; do sources+=("$image@sha256:$digest"); done
+            docker buildx imagetools create "${tags[@]}" --metadata-file "$RUNNER_TEMP/index-$key.json" "${sources[@]}"
+            echo "$key=$(jq -r '."containerimage.descriptor".digest' "$RUNNER_TEMP/index-$key.json")" >> "$GITHUB_OUTPUT"
+          done
+      # Storage records exist only for organization-owned repos; this one is user-owned.
       -
-        name: Build and push
-        id: docker_build
-        uses: docker/build-push-action@v7
+        name: Attest build provenance (GHCR)
+        uses: actions/attest@v4
         with:
-          context: .
-          push: true
-          platforms: linux/amd64,linux/arm64
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          subject-name: ${{ env.GHCR_IMAGE }}
+          subject-digest: ${{ steps.index.outputs.ghcr }}
+          push-to-registry: true
+          create-storage-record: false
+      -
+        name: Attest build provenance (Docker Hub)
+        uses: actions/attest@v4
+        with:
+          subject-name: ${{ env.DOCKERHUB_IMAGE }}
+          subject-digest: ${{ steps.index.outputs.dockerhub }}
+          push-to-registry: true
+          create-storage-record: false
