@@ -46,6 +46,17 @@ wait_ready() {
 	done
 }
 
+expect_healthy() {
+	local container health deadline=$((SECONDS + READY_TIMEOUT))
+	container=$("${compose[@]}" ps -q "$SERVICE")
+	until health=$(docker inspect -f '{{.State.Health.Status}}' "$container") && [[ $health == healthy ]]; do
+		[[ $health != unhealthy ]] || fail "container reports unhealthy"
+		((SECONDS < deadline)) || fail "container not healthy after ${READY_TIMEOUT}s (status: $health)"
+		sleep 3
+	done
+	echo "ok   container reports healthy"
+}
+
 check_proxy_modes() {
 	expect_warp_on "socks5h://$PROXY"
 	expect_warp_on "socks5://$PROXY"
@@ -71,11 +82,13 @@ run_compose_file() {
 
 	wait_ready || fail "proxy not ready after ${READY_TIMEOUT}s"
 	check_proxy_modes
+	expect_healthy
 
 	"${compose[@]}" restart
 	wait_ready || fail "proxy not ready after a restart (${READY_TIMEOUT}s)"
 	echo "ok   proxy is back after a restart"
 	check_proxy_modes
+	expect_healthy
 
 	"${compose[@]}" down -v
 	compose=()
