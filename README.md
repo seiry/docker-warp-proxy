@@ -7,6 +7,11 @@ see [versions and automatic builds](#versions-and-automatic-builds).
 The image installs `cloudflare-mesh`, Cloudflare's WARP client without the graphical interface
 (2026.9 and later). Its `warp-svc` and `warp-cli` are the same binaries as in `cloudflare-warp`;
 it leaves out the GTK/WebKit stack (about 570 MiB) that only the desktop tray app needs.
+The build also strips the symbol tables from `warp-svc` and `warp-cli` (keeping the file
+capabilities the package sets), skips `warp-diag` and `warp-dex` (support and DEX test tools the
+proxy never runs, so `warp-diag` is not available in the container), and satisfies `tpm-udev`
+with a stub, since its udev rules are for TPM devices a container does not have and it would pull
+in udev and systemd.
 
 [![docker-ci](https://github.com/seiry/docker-warp-proxy/actions/workflows/docker-ci.yml/badge.svg)](https://github.com/seiry/docker-warp-proxy/actions/workflows/docker-ci.yml)
 
