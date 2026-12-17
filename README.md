@@ -1,6 +1,7 @@
 # docker-warp-proxy
 
-Docker image to run Cloudflare Warp in proxy mode. Image is rebuilt and updated every day.
+Docker image to run Cloudflare Warp in proxy mode, on Debian 13 (trixie). A new image is built
+for each release of this repo, from the `cloudflare-warp` package current at that time.
 
 [![docker-ci](https://github.com/seiry/docker-warp-proxy/actions/workflows/docker-ci.yml/badge.svg)](https://github.com/seiry/docker-warp-proxy/actions/workflows/docker-ci.yml)
 

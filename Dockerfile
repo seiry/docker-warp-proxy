@@ -1,4 +1,4 @@
-ARG DEBIAN_RELEASE=bullseye
+ARG DEBIAN_RELEASE=trixie
 FROM docker.io/debian:$DEBIAN_RELEASE-slim
 ARG DEBIAN_RELEASE
 ENV DEBIAN_FRONTEND=noninteractive
