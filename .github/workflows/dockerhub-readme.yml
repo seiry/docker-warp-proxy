@@ -1,0 +1,28 @@
+name: dockerhub-readme
+
+on:
+  push:
+    branches: [main]
+    paths: [README.md]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@v7
+      # Updating a repository description needs a token with read/write/delete scope, more than a push
+      # needs, so it has its own secret.
+      -
+        name: Push README.md to the Docker Hub repository description
+        uses: peter-evans/dockerhub-description@v5
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_README_TOKEN }}
+          repository: ${{ secrets.DOCKERHUB_USERNAME }}/cloudflare-warp-proxy
+          short-description: ${{ github.event.repository.description }}
