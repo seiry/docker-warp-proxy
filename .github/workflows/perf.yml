@@ -1,0 +1,144 @@
+name: perf
+
+permissions:
+  contents: read
+
+on:
+  release:
+    types: [published]
+  # A run on a tag ref measures that release's image; docker-ci dispatches it after a release it
+  # creates itself, since a release made with GITHUB_TOKEN fires no release event.
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: 'Image to measure (default: the image of the tag this runs on)'
+        required: false
+        type: string
+      baseline:
+        description: 'Image to compare against (default: the image of the release before it)'
+        required: false
+        type: string
+  pull_request:
+    paths:
+      - Dockerfile
+      - entrypoint.sh
+      - test/perf/**
+      - .github/workflows/perf.yml
+
+concurrency:
+  group: perf-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.release.tag_name || (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && github.ref_name) || '' }}
+
+jobs:
+  measure:
+    name: measure (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@v7
+      -
+        name: Set up Docker Buildx
+        if: github.event_name == 'pull_request'
+        uses: docker/setup-buildx-action@v4
+      -
+        name: Build candidate
+        if: github.event_name == 'pull_request'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: cloudflare-warp-proxy:candidate
+      -
+        name: Pick images
+        id: images
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          CANDIDATE: ${{ github.event_name == 'pull_request' && 'cloudflare-warp-proxy:candidate' || inputs.candidate }}
+          BASELINE: ${{ inputs.baseline }}
+        run: test/perf/images.sh | tee -a "$GITHUB_OUTPUT"
+      -
+        name: Wait for the candidate image
+        if: env.TAG != '' && inputs.candidate == ''
+        env:
+          CANDIDATE: ${{ steps.images.outputs.candidate }}
+        run: |
+          for _ in $(seq 90); do
+            docker manifest inspect "$CANDIDATE" >/dev/null 2>&1 && exit 0
+            echo "waiting for $CANDIDATE to be pushed"
+            sleep 30
+          done
+          echo "::error::$CANDIDATE was not pushed within 45 minutes"
+          exit 1
+      -
+        name: Measure baseline and candidate
+        run: test/perf/run.sh "${{ steps.images.outputs.baseline }}" "${{ steps.images.outputs.candidate }}" perf-out
+      -
+        name: Compare
+        run: |
+          set +e
+          python3 test/perf/compare.py perf-out "Performance on ${{ matrix.arch }}" > "perf-${{ matrix.arch }}.md"
+          status=$?
+          cat "perf-${{ matrix.arch }}.md" >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+      -
+        name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: perf-${{ matrix.arch }}
+          path: |
+            perf-out/
+            perf-${{ matrix.arch }}.md
+          if-no-files-found: ignore
+
+  release-notes:
+    needs: measure
+    if: always() && needs.measure.result != 'skipped' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      -
+        name: Download reports
+        uses: actions/download-artifact@v8
+        with:
+          pattern: perf-*
+          merge-multiple: true
+      -
+        name: Add the reports to the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$TAG" ] || ! gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+            echo "no release to annotate"; exit 0
+          fi
+          ls perf-*.md >/dev/null 2>&1 || { echo "no reports"; exit 0; }
+          begin='<!-- perf:begin -->'
+          end='<!-- perf:end -->'
+          gh release view "$TAG" -R "$REPO" --json body --jq .body |
+            awk -v b="$begin" -v e="$end" '$0 == b { skip = 1 } !skip { print } $0 == e { skip = 0 }' > notes.md
+          {
+            echo "$begin"
+            echo "## Performance"
+            echo
+            echo "Measured by [this run]($RUN_URL) against the previous release."
+            for report in perf-*.md; do echo; cat "$report"; done
+            echo "$end"
+          } >> notes.md
+          gh release edit "$TAG" -R "$REPO" --notes-file notes.md

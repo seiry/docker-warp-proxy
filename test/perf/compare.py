@@ -1,0 +1,118 @@
+"""Compares the rounds test/perf/run.sh wrote and prints a Markdown report.
+
+Usage: python3 test/perf/compare.py <out-dir> [title]. Exits 1 when a gated metric regressed.
+"""
+
+import json
+import statistics
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+MIB = 1024 * 1024
+
+
+def idle_rate(r):
+    return r["idle_cpu_usec"] / r["idle_s"]
+
+
+def net_cpu_usec(r, phase):
+    return max(r[f"{phase}_cpu_usec"] - idle_rate(r) * r[f"{phase}_s"], 0)
+
+
+@dataclass(frozen=True)
+class Metric:
+    label: str
+    unit: str
+    value: callable
+    # A regression needs both limits crossed, so noise on small numbers does not fail a release.
+    max_increase_pct: float | None = None
+    max_increase_abs: float | None = None
+
+    @property
+    def gated(self):
+        return self.max_increase_pct is not None
+
+
+METRICS = [
+    Metric("Idle memory (anon)", "MiB", lambda r: r["idle_anon_bytes"] / MIB, 15, 8),
+    Metric("Idle memory (cgroup total)", "MiB", lambda r: r["idle_current_bytes"] / MIB),
+    Metric("Peak memory", "MiB", lambda r: r["peak_bytes"] / MIB, 20, 16),
+    Metric("Memory after load (anon)", "MiB", lambda r: r["after_anon_bytes"] / MIB, 20, 16),
+    Metric("Idle CPU", "% of one core", lambda r: idle_rate(r) / 1e4, 50, 0.5),
+    Metric("Startup CPU", "CPU s", lambda r: r["startup_cpu_usec"] / 1e6, 50, 1),
+    Metric("Download CPU, above idle", "CPU s per 100 MB", lambda r: net_cpu_usec(r, "bulk") / 1e6 / (r["bulk_bytes"] / 1e8), 25, 0.2),
+    Metric("Request CPU, above idle", "CPU ms per request", lambda r: net_cpu_usec(r, "conc") / 1e3 / r["requests"], 25, 0.5),
+    Metric("Failed requests", "count", lambda r: r["conc_failures"], 0, 0),
+    Metric("Startup time", "s", lambda r: r["startup_s"]),
+    Metric("Download throughput", "MB/s", lambda r: r["bulk_bytes"] / 1e6 / r["bulk_s"]),
+    Metric("Root filesystem", "MiB", lambda r: r["rootfs_kib"] / 1024, 10, 20),
+]
+
+
+def load(out_dir):
+    rounds = {"baseline": [], "candidate": []}
+    for path in sorted(Path(out_dir).glob("*.json")):
+        record = json.loads(path.read_text())
+        rounds[record["label"]].append(record)
+    for label, records in rounds.items():
+        if not records:
+            sys.exit(f"no {label} rounds in {out_dir}")
+    return rounds
+
+
+def regressed(metric, base, cand):
+    if not metric.gated:
+        return False
+    increase = cand - base
+    pct = increase / base * 100 if base else (float("inf") if increase > 0 else 0)
+    return increase > metric.max_increase_abs and pct > metric.max_increase_pct
+
+
+def change(base, cand):
+    if base == cand:
+        return "±0"
+    if not base:
+        return f"+{cand:g}"
+    return f"{(cand - base) / base * 100:+.1f}%"
+
+
+def main():
+    out_dir = sys.argv[1]
+    title = sys.argv[2] if len(sys.argv) > 2 else "Performance"
+    rounds = load(out_dir)
+    base0, cand0 = rounds["baseline"][0], rounds["candidate"][0]
+
+    lines = [
+        f"### {title}",
+        "",
+        f"Baseline `{base0['image']}` (warp {base0['warp_version']}) vs candidate "
+        f"`{cand0['image']}` (warp {cand0['warp_version']}), median of "
+        f"{len(rounds['candidate'])} alternating rounds each.",
+        "",
+        "| Metric | Unit | Baseline | Candidate | Change | |",
+        "|---|---|---:|---:|---:|---|",
+    ]
+    failures = []
+    for metric in METRICS:
+        base = statistics.median(metric.value(r) for r in rounds["baseline"])
+        cand = statistics.median(metric.value(r) for r in rounds["candidate"])
+        bad = regressed(metric, base, cand)
+        if bad:
+            failures.append(metric.label)
+        mark = "❌ regression" if bad else ("" if metric.gated else "info")
+        lines.append(f"| {metric.label} | {metric.unit} | {base:.2f} | {cand:.2f} | {change(base, cand)} | {mark} |")
+
+    lines += [
+        "",
+        "Gated rows fail only when both limits in `test/perf/compare.py` are crossed (relative and absolute); "
+        "`info` rows depend on the network and are not gated.",
+    ]
+    if failures:
+        lines += ["", f"**Regressed:** {', '.join(failures)}"]
+    print("\n".join(lines))
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

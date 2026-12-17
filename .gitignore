@@ -1,2 +1,3 @@
 mdm.xml
 docker-compose.local.yml
+__pycache__/

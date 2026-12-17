@@ -206,6 +206,23 @@ a manual PR run publishes `pr-<n>` only.
 docker build -t cloudflare-warp-proxy:e2e . && test/e2e.sh cloudflare-warp-proxy:e2e
 ```
 
+## performance
+
+Every release is measured against the release before it, on amd64 and arm64 (`perf` workflow;
+a release this repo's workflow creates dispatches it). `test/perf/run.sh` starts both images on
+the same runner, alternating them for three rounds, and reads the container's own cgroup: memory
+when idle, at peak and after load, CPU when idle, at startup, per 100 MB downloaded and per
+request through the proxy, and the size of the root filesystem. `test/perf/compare.py` writes
+the medians and the change to the job summary and to the release notes, and fails the run when
+a gated metric grows past both its relative and its absolute limit. The image is published
+either way. Pull requests that touch the `Dockerfile`, `entrypoint.sh` or the perf scripts run
+the same comparison against the latest release.
+
+```sh
+test/perf/run.sh ghcr.io/seiry/cloudflare-warp-proxy:<old> <new-image> perf-out
+python3 test/perf/compare.py perf-out
+```
+
 ## notes
 
 * new version of cloudflare warp (rust version), now only allow using `MASQUE` protocol in proxy mode. With this error message if you try to use `WireGuard` 
