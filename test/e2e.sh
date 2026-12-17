@@ -7,6 +7,7 @@ IMAGE=${1:?usage: test/e2e.sh <image>}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PROXY=127.0.0.1:40000
 READY_TIMEOUT=${READY_TIMEOUT:-180}
+HEALTHY_TIMEOUT=45
 SERVICE=cloudflare-warp-proxy
 HEALTHCHECK='CMD-SHELL curl -fsS http://www.cloudflare.com/cdn-cgi/trace -x socks5h://127.0.0.1:40000 >/dev/null || exit 1'
 export E2E_IMAGE=$IMAGE
@@ -48,12 +49,13 @@ wait_ready() {
 }
 
 expect_healthy() {
-	local container health deadline=$((SECONDS + READY_TIMEOUT))
+	local container health deadline=$((SECONDS + HEALTHY_TIMEOUT))
 	container=$("${compose[@]}" ps -q "$SERVICE")
+	# Docker reports unhealthy until a probe passes again, and a slow registration (Cloudflare answers
+	# 429 to repeated sign-ups from one IP) fails probes before WARP connects; the proxy answers by now.
 	until health=$(docker inspect -f '{{.State.Health.Status}}' "$container") && [[ $health == healthy ]]; do
-		[[ $health != unhealthy ]] ||
-			fail "container reports unhealthy: $(docker inspect -f '{{json .State.Health.Log}}' "$container")"
-		((SECONDS < deadline)) || fail "container not healthy after ${READY_TIMEOUT}s (status: $health)"
+		((SECONDS < deadline)) ||
+			fail "container not healthy ${HEALTHY_TIMEOUT}s after the proxy answered (status: $health): $(docker inspect -f '{{json .State.Health.Log}}' "$container")"
 		sleep 3
 	done
 	echo "ok   container reports healthy"
