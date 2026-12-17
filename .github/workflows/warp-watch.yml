@@ -1,0 +1,57 @@
+name: warp-watch
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: warp-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # Re-enabling resets the 60-day inactivity timer of scheduled workflows in public repos.
+      -
+        name: Keep the schedule alive
+        run: gh workflow enable warp-watch.yml -R "$GITHUB_REPOSITORY"
+      -
+        name: Checkout
+        uses: actions/checkout@v7
+      -
+        name: Newest cloudflare-warp on every architecture
+        id: upstream
+        run: scripts/warp-upstream-version.sh >> "$GITHUB_OUTPUT"
+      -
+        name: Release it unless that is done or running
+        env:
+          VERSION: ${{ steps.upstream.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$VERSION" ]; then
+            echo "architectures disagree on the newest cloudflare-warp; next check retries" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # A release tag is <warp version> or <warp version>.N (a rebuild of it with changes of ours).
+          released=$(gh release list -R "$GITHUB_REPOSITORY" --limit 200 --json tagName -q '.[].tagName' |
+            grep -E "^${VERSION//./\\.}(\\.[0-9]+)?$" || true)
+          if [ -n "$released" ]; then
+            echo "cloudflare-warp $VERSION is already released as ${released//$'\n'/, }" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          pending=$(gh run list -R "$GITHUB_REPOSITORY" -w docker-ci.yml -e workflow_dispatch \
+            --json status -q '[.[] | select(.status != "completed")] | length')
+          if [ "$pending" != 0 ]; then
+            echo "a docker-ci dispatch is still running; next check picks $VERSION up" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh workflow run docker-ci.yml -R "$GITHUB_REPOSITORY" --ref main -f warp_version="$VERSION"
+          echo "dispatched docker-ci for cloudflare-warp $VERSION" | tee -a "$GITHUB_STEP_SUMMARY"

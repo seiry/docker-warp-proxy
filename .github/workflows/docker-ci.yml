@@ -13,20 +13,31 @@ on:
     inputs:
       pr:
         description: 'PR number to build a beta image for (tagged pr-<number>)'
-        required: true
+        required: false
+        type: string
+      warp_version:
+        description: 'cloudflare-warp version to release from main (tagged <version> and latest, then released)'
+        required: false
         type: string
 
 env:
-  PUBLISH: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}
+  WARP_VERSION: ${{ inputs.warp_version }}
+  # A manual run either builds pr-<n> from any ref or releases one cloudflare-warp version from main.
+  PUBLISH: >-
+    ${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && (
+    (inputs.pr != '' && inputs.warp_version == '') ||
+    (inputs.warp_version != '' && inputs.pr == '' && github.ref == 'refs/heads/main'))) }}
   DOCKERHUB_IMAGE: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/cloudflare-warp-proxy
   GHCR_IMAGE: ghcr.io/${{ github.repository_owner }}/cloudflare-warp-proxy
-  # latest and beta move only on a published release; a manual run publishes pr-<n> and nothing else.
+  # latest and beta move only on a published release or a warp_version run from main; a manual PR
+  # run publishes pr-<n> and nothing else.
   META_FLAVOR: latest=false
   META_TAGS: |
-    type=semver,pattern={{version}},enable=${{ github.event_name == 'release' }}
+    type=ref,event=tag,enable=${{ github.event_name == 'release' }}
     type=raw,value=beta,enable=${{ github.event_name == 'release' && contains(github.ref_name, 'beta') }}
-    type=raw,value=latest,enable=${{ github.event_name == 'release' && !contains(github.ref_name, 'beta') }}
-    type=raw,value=pr-${{ github.event.inputs.pr }},enable=${{ github.event_name == 'workflow_dispatch' }}
+    type=raw,value=latest,enable=${{ (github.event_name == 'release' && !contains(github.ref_name, 'beta')) || inputs.warp_version != '' }}
+    type=raw,value=${{ inputs.warp_version }},enable=${{ inputs.warp_version != '' }}
+    type=raw,value=pr-${{ inputs.pr }},enable=${{ inputs.pr != '' }}
 
 jobs:
   # Each architecture is built once on its own native runner. A publishing run pushes it by digest,
@@ -47,8 +58,30 @@ jobs:
       packages: write
     steps:
       -
+        name: Manual run sets exactly one of pr and warp_version
+        if: github.event_name == 'workflow_dispatch' && env.PUBLISH != 'true'
+        run: |
+          echo "::error::Set pr (any ref) or warp_version (main only), not both and not neither."
+          exit 1
+      -
         name: Checkout
         uses: actions/checkout@v7
+      # A release is named after the cloudflare-warp it ships, so the tag alone says which client a user runs.
+      -
+        name: cloudflare-warp version to pin
+        id: pin
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$WARP_VERSION
+          if [ "$GITHUB_EVENT_NAME" = release ]; then
+            if [[ ! $TAG =~ ^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)(\.[1-9][0-9]*)?(-beta[0-9A-Za-z.]*)?$ ]]; then
+              echo "::error::Release tag '$TAG' must be the cloudflare-warp version it ships, e.g. 2026.9.3927.0; add .N to rebuild that version with changes of ours (2026.9.3927.0.1) and -beta<n> for a pre-release. scripts/warp-upstream-version.sh prints the version Cloudflare serves now."
+              exit 1
+            fi
+            version=${BASH_REMATCH[1]}
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       -
         name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -60,6 +93,7 @@ jobs:
           context: .
           load: true
           tags: cloudflare-warp-proxy:e2e
+          build-args: WARP_VERSION=${{ steps.pin.outputs.version }}
       -
         name: Docker meta
         if: env.PUBLISH == 'true'
@@ -95,6 +129,7 @@ jobs:
           context: .
           platforms: linux/${{ matrix.arch }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: WARP_VERSION=${{ steps.pin.outputs.version }}
           provenance: false
           outputs: type=image,"name=${{ env.DOCKERHUB_IMAGE }},${{ env.GHCR_IMAGE }}",push-by-digest=true,name-canonical=true,push=true
       -
@@ -131,7 +166,8 @@ jobs:
     if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
+      actions: write
       packages: write
       id-token: write
       attestations: write
@@ -159,7 +195,7 @@ jobs:
       -
         name: Only a release moves latest or beta
         run: |
-          if [ "$GITHUB_EVENT_NAME" != release ] &&
+          if [ "$GITHUB_EVENT_NAME" != release ] && [ -z "$WARP_VERSION" ] &&
             jq -e '[.tags[] | select(test(":pr-[^:]+$") | not)] | length > 0' <<<"$DOCKER_METADATA_OUTPUT_JSON" >/dev/null; then
             echo "::error::A $GITHUB_EVENT_NAME run may publish pr-<n> tags only, got: $(jq -c .tags <<<"$DOCKER_METADATA_OUTPUT_JSON"). Gate the tag rule in META_TAGS on github.event_name == 'release'."
             exit 1
@@ -207,3 +243,19 @@ jobs:
           subject-digest: ${{ steps.index.outputs.dockerhub }}
           push-to-registry: true
           create-storage-record: false
+      # A release made with GITHUB_TOKEN fires no `release` event, so this cannot rebuild itself.
+      -
+        name: Publish release
+        if: env.WARP_VERSION != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.index.outputs.ghcr }}
+        run: |
+          gh release create "$WARP_VERSION" -R "$GITHUB_REPOSITORY" \
+            --title "cloudflare-warp $WARP_VERSION" \
+            --notes "Image with cloudflare-warp \`$WARP_VERSION\`, built from $GITHUB_SHA by run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID.
+
+          GHCR index digest: \`$DIGEST\` (tags \`latest\`, \`$WARP_VERSION\`)."
+          if gh workflow view perf.yml -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh workflow run perf.yml -R "$GITHUB_REPOSITORY" --ref "$WARP_VERSION"
+          fi
