@@ -1,7 +1,8 @@
 # docker-warp-proxy
 
 Docker image to run Cloudflare Warp in proxy mode, on Debian 13 (trixie). A new image is built
-for each release of this repo, from the `cloudflare-warp` package current at that time.
+within about six hours of each new `cloudflare-warp` release, and for each release of this repo;
+see [automatic builds](#automatic-builds).
 
 [![docker-ci](https://github.com/seiry/docker-warp-proxy/actions/workflows/docker-ci.yml/badge.svg)](https://github.com/seiry/docker-warp-proxy/actions/workflows/docker-ci.yml)
 
@@ -147,6 +148,16 @@ gateway=off
 ```
 
 
+## automatic builds
+
+`warp-watch` checks Cloudflare's apt repo every six hours. When every architecture we build has a
+`cloudflare-warp` version that has no release here yet, it starts `docker-ci` on `main` with that
+version pinned. The image is tested (see below), pushed as `latest` and `<warp version>` (e.g.
+`2026.9.3927.0`), attested, and only then released under the same name, so a failed build is
+retried on the next check. Run `warp-watch` from the Actions tab to check now. Manual releases
+of this repo (date tags such as `2026.5.29`) still build as before, with whatever version the
+repo serves at that moment.
+
 ## verifying an image
 
 Release and per-PR images are built by this repo's `docker-ci` workflow and signed with its
@@ -172,7 +183,8 @@ documented config appears.
 A release tests the image it publishes: each runner pushes its build by digest, untagged, and
 runs `test/e2e.sh` on that digest; tags are added only after every architecture passed. A failed
 run leaves an untagged digest and moves no tag. `latest` and `beta` move only on a published
-release; a manual run publishes `pr-<n>` only.
+release or an automatic `cloudflare-warp` build from `main` (see [automatic builds](#automatic-builds));
+a manual PR run publishes `pr-<n>` only.
 
 ```sh
 docker build -t cloudflare-warp-proxy:e2e . && test/e2e.sh cloudflare-warp-proxy:e2e
