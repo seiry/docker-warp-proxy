@@ -169,10 +169,10 @@ HTTP `CONNECT` with `warp=on`, both on first start and after a container restart
 would break an existing user's config fails there. Add a fixture, never edit one, when a new
 documented config appears.
 
-A release pushes the image each runner tested, not a rebuild: the push reuses that runner's
-build cache, and the job fails, leaving nothing tagged, if the pushed layers differ from the
-tested ones. `latest` and `beta` move only on a published release; a manual run publishes
-`pr-<n>` only.
+A release tests the image it publishes: each runner pushes its build by digest, untagged, and
+runs `test/e2e.sh` on that digest; tags are added only after every architecture passed. A failed
+run leaves an untagged digest and moves no tag. `latest` and `beta` move only on a published
+release; a manual run publishes `pr-<n>` only.
 
 ```sh
 docker build -t cloudflare-warp-proxy:e2e . && test/e2e.sh cloudflare-warp-proxy:e2e
