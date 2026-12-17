@@ -18,9 +18,12 @@ RUN curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | \
     echo "deb [arch=${ARCH} signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ ${DEBIAN_RELEASE} main" \
         > /etc/apt/sources.list.d/cloudflare-client.list
 
+# cloudflare-mesh is the WARP client without its GUI: the same warp-svc and warp-cli as
+# cloudflare-warp, minus the GTK/WebKit stack (~570 MiB) that only warp-taskbar uses.
+ARG WARP_PACKAGE=cloudflare-mesh
 ARG WARP_VERSION
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends "cloudflare-warp${WARP_VERSION:+=$WARP_VERSION}" && \
+    apt-get install -y --no-install-recommends "${WARP_PACKAGE}${WARP_VERSION:+=$WARP_VERSION}" && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
