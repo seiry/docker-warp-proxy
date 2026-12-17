@@ -2,6 +2,13 @@
 
 MDM_FILE=/var/lib/cloudflare-warp/mdm.xml
 
+# socat forwards 40000 to warp's proxy on 40001. It binds before warp-svc starts, since any outbound
+# connection of warp-svc can draw 40000 as its ephemeral source port; the loop rebinds if socat exits.
+while true; do
+	socat TCP-LISTEN:40000,fork,reuseaddr TCP:localhost:40001
+	sleep 1
+done &
+
 (
 if grep -q '<key>organization</key>' "$MDM_FILE" 2>/dev/null; then
 	# Managed deployment: a mounted mdm.xml enrolls the device into a Zero Trust
@@ -43,7 +50,6 @@ if [ "$LICENSE" != "" ]; then
 fi
 
 warp-cli --accept-tos connect
-socat TCP-LISTEN:40000,fork TCP:localhost:40001  # socat is used to redirect traffic from 40000 to 40001
 ) &
 
 exec warp-svc
