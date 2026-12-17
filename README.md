@@ -1,8 +1,12 @@
 # docker-warp-proxy
 
 Docker image to run Cloudflare Warp in proxy mode, on Debian 13 (trixie). A new image is built
-within about six hours of each new `cloudflare-warp` release, and for each release of this repo;
+within about six hours of each new WARP client release, and for each release of this repo;
 see [versions and automatic builds](#versions-and-automatic-builds).
+
+The image installs `cloudflare-mesh`, Cloudflare's WARP client without the graphical interface
+(2026.9 and later). Its `warp-svc` and `warp-cli` are the same binaries as in `cloudflare-warp`;
+it leaves out the GTK/WebKit stack (about 570 MiB) that only the desktop tray app needs.
 
 [![docker-ci](https://github.com/seiry/docker-warp-proxy/actions/workflows/docker-ci.yml/badge.svg)](https://github.com/seiry/docker-warp-proxy/actions/workflows/docker-ci.yml)
 
@@ -150,7 +154,7 @@ gateway=off
 
 ## versions and automatic builds
 
-An image version is the `cloudflare-warp` version inside it, e.g. `2026.9.3927.0`
+An image version is the WARP client version inside it, e.g. `2026.9.3927.0`
 (Cloudflare's `year.month.build.patch`), so a tag tells which client you run. A rebuild of the
 same client with changes of ours gets `.N` appended (`2026.9.3927.0.1`); a pre-release gets
 `-beta<n>`. A release whose tag does not name the version it ships fails before anything is
@@ -158,7 +162,7 @@ pushed, and the build installs exactly that version. Releases before this scheme
 (`2026.5.29`).
 
 `warp-watch` checks Cloudflare's apt repo every six hours. When every architecture we build has a
-`cloudflare-warp` version that has no release here yet (neither `<version>` nor `<version>.N`),
+`cloudflare-mesh` version that has no release here yet (neither `<version>` nor `<version>.N`),
 it starts `docker-ci` on `main` with that version pinned. The image is tested (see below), pushed
 as `latest` and `<version>`, attested, and only then released under the same name, so a failed
 build is retried on the next check. Run `warp-watch` from the Actions tab to check now. To ship a
