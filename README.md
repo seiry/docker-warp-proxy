@@ -2,7 +2,7 @@
 
 Docker image to run Cloudflare Warp in proxy mode, on Debian 13 (trixie). A new image is built
 within about six hours of each new `cloudflare-warp` release, and for each release of this repo;
-see [automatic builds](#automatic-builds).
+see [versions and automatic builds](#versions-and-automatic-builds).
 
 [![docker-ci](https://github.com/seiry/docker-warp-proxy/actions/workflows/docker-ci.yml/badge.svg)](https://github.com/seiry/docker-warp-proxy/actions/workflows/docker-ci.yml)
 
@@ -148,15 +148,22 @@ gateway=off
 ```
 
 
-## automatic builds
+## versions and automatic builds
+
+An image version is the `cloudflare-warp` version inside it, e.g. `2026.9.3927.0`
+(Cloudflare's `year.month.build.patch`), so a tag tells which client you run. A rebuild of the
+same client with changes of ours gets `.N` appended (`2026.9.3927.0.1`); a pre-release gets
+`-beta<n>`. A release whose tag does not name the version it ships fails before anything is
+pushed, and the build installs exactly that version. Releases before this scheme carry dates
+(`2026.5.29`).
 
 `warp-watch` checks Cloudflare's apt repo every six hours. When every architecture we build has a
-`cloudflare-warp` version that has no release here yet, it starts `docker-ci` on `main` with that
-version pinned. The image is tested (see below), pushed as `latest` and `<warp version>` (e.g.
-`2026.9.3927.0`), attested, and only then released under the same name, so a failed build is
-retried on the next check. Run `warp-watch` from the Actions tab to check now. Manual releases
-of this repo (date tags such as `2026.5.29`) still build as before, with whatever version the
-repo serves at that moment.
+`cloudflare-warp` version that has no release here yet (neither `<version>` nor `<version>.N`),
+it starts `docker-ci` on `main` with that version pinned. The image is tested (see below), pushed
+as `latest` and `<version>`, attested, and only then released under the same name, so a failed
+build is retried on the next check. Run `warp-watch` from the Actions tab to check now. To ship a
+change of ours, publish a release named `<version>.N` for the version Cloudflare serves now
+(`scripts/warp-upstream-version.sh` prints it).
 
 ## verifying an image
 
@@ -183,7 +190,7 @@ documented config appears.
 A release tests the image it publishes: each runner pushes its build by digest, untagged, and
 runs `test/e2e.sh` on that digest; tags are added only after every architecture passed. A failed
 run leaves an untagged digest and moves no tag. `latest` and `beta` move only on a published
-release or an automatic `cloudflare-warp` build from `main` (see [automatic builds](#automatic-builds));
+release or an automatic `cloudflare-warp` build from `main` (see [versions and automatic builds](#versions-and-automatic-builds));
 a manual PR run publishes `pr-<n>` only.
 
 ```sh

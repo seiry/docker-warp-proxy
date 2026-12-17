@@ -40,8 +40,11 @@ jobs:
             echo "architectures disagree on the newest cloudflare-warp; next check retries" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          if gh release view "$VERSION" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "cloudflare-warp $VERSION is already released" | tee -a "$GITHUB_STEP_SUMMARY"
+          # A release tag is <warp version> or <warp version>.N (a rebuild of it with changes of ours).
+          released=$(gh release list -R "$GITHUB_REPOSITORY" --limit 200 --json tagName -q '.[].tagName' |
+            grep -E "^${VERSION//./\\.}(\\.[0-9]+)?$" || true)
+          if [ -n "$released" ]; then
+            echo "cloudflare-warp $VERSION is already released as ${released//$'\n'/, }" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           pending=$(gh run list -R "$GITHUB_REPOSITORY" -w docker-ci.yml -e workflow_dispatch \
