@@ -217,7 +217,8 @@ filesystem. Pairing keeps differences between runners out of the change. `test/p
 writes the median of the per-pair changes to the job summary and to the release notes, and fails
 the run when a gated metric grows past both its relative and its absolute limit. The image is published
 either way. Pull requests that touch the `Dockerfile`, `entrypoint.sh` or the perf scripts run
-the same comparison against the latest release.
+the same comparison against the latest release and post the report as a comment on the pull
+request, updated in place on each push.
 
 ```sh
 test/perf/run.sh ghcr.io/seiry/cloudflare-warp-proxy:<old> <new-image> perf-out

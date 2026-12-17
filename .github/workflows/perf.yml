@@ -139,6 +139,47 @@ jobs:
             perf-${{ matrix.arch }}.md
           if-no-files-found: ignore
 
+  pr-comment:
+    needs: compare
+    if: >-
+      always() && needs.compare.result != 'skipped' && github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      -
+        name: Download reports
+        uses: actions/download-artifact@v8
+        with:
+          pattern: perf-report-*
+          merge-multiple: true
+      -
+        name: Post the reports on the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          ls perf-*.md >/dev/null 2>&1 || { echo "no reports"; exit 0; }
+          marker='<!-- perf-report -->'
+          {
+            echo "$marker"
+            echo "## Performance"
+            echo
+            echo "Measured by [this run]($RUN_URL) on ${HEAD_SHA:0:7} against the latest release."
+            for report in perf-*.md; do echo; cat "$report"; done
+          } > comment.md
+          id=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+            --jq ".[] | select(.user.login == \"github-actions[bot]\" and (.body | startswith(\"$marker\"))) | .id" | tail -n 1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$(cat comment.md)" >/dev/null
+          else
+            gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="$(cat comment.md)" >/dev/null
+          fi
+
   release-notes:
     needs: compare
     if: always() && needs.compare.result != 'skipped' && github.event_name != 'pull_request'
