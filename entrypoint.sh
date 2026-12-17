@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/bin/sh
 
 MDM_FILE=/var/lib/cloudflare-warp/mdm.xml
 

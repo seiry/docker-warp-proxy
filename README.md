@@ -55,6 +55,28 @@ services:
 
 ```
 
+### distroless image
+
+Every image also comes as `<tag>-distroless` (`latest-distroless`, `2026.9.3927.0-distroless`,
+`pr-<n>-distroless`): the same `warp-svc`, `warp-cli`, entrypoint, port, health check and
+environment on [distroless](https://github.com/GoogleContainerTools/distroless)
+`static-debian13`, at about half the size. It has no package manager, no bash and no coreutils.
+What it carries besides the base's CA bundle and time zones:
+
+* `warp-svc`, `warp-cli`, `socat` and `curl` (for the health check), with every shared library
+  of every Debian package they link against, taken from the Debian image's build, so both
+  images run the same library versions;
+* a static busybox with only `sh`, `grep` and `sleep`, which the entrypoint needs
+  (`docker exec <container> busybox ls` for anything else);
+* a `/var/lib/dpkg/status.d` entry for each of those packages, so image scanners such as Trivy
+  see what is inside.
+
+The proxy runs nothing else: traced through registration, connect, proxy traffic, restart and
+`registration license`, `warp-svc` and `warp-cli` start no other program. In Zero Trust,
+installing the organization's root certificate into the container's system trust store runs
+`update-ca-certificates`, which this image does not have; that store is only used by programs
+inside the container, not by clients of the proxy.
+
 ## managed deployment (Zero Trust)
 
 To join a Cloudflare Zero Trust organization — e.g. to route through a China local-network
@@ -188,8 +210,8 @@ gh attestation verify oci://docker.io/seiry/cloudflare-warp-proxy:latest -R seir
 
 ## interface stability tests
 
-Every pull request, push to `main` and release runs `test/e2e.sh` on amd64 and arm64 before
-anything is pushed. It starts the image with `docker-compose.yml` and with each file in
+Every pull request, push to `main` and release runs `test/e2e.sh` on amd64 and arm64, for both
+the Debian and the distroless image, before anything is pushed. It starts the image with `docker-compose.yml` and with each file in
 `test/fixtures/` (frozen copies of the compose files users have copied from this README, plus a
 quoted `LICENSE='...'`), and checks that port 40000 serves SOCKS5 (`socks5h` and `socks5`) and
 HTTP `CONNECT` with `warp=on`, both on first start and after a container restart. A change that
@@ -197,13 +219,14 @@ would break an existing user's config fails there. Add a fixture, never edit one
 documented config appears.
 
 A release tests the image it publishes: each runner pushes its build by digest, untagged, and
-runs `test/e2e.sh` on that digest; tags are added only after every architecture passed. A failed
+runs `test/e2e.sh` on that digest; tags are added only after every architecture and image passed. A failed
 run leaves an untagged digest and moves no tag. `latest` and `beta` move only on a published
 release or an automatic `cloudflare-warp` build from `main` (see [versions and automatic builds](#versions-and-automatic-builds));
 a manual PR run publishes `pr-<n>` only.
 
 ```sh
 docker build -t cloudflare-warp-proxy:e2e . && test/e2e.sh cloudflare-warp-proxy:e2e
+docker build --target distroless -t cloudflare-warp-proxy:e2e-distroless . && test/e2e.sh cloudflare-warp-proxy:e2e-distroless
 ```
 
 ## notes

@@ -31,7 +31,6 @@ env:
   GHCR_IMAGE: ghcr.io/${{ github.repository_owner }}/cloudflare-warp-proxy
   # latest and beta move only on a published release or a warp_version run from main; a manual PR
   # run publishes pr-<n> and nothing else.
-  META_FLAVOR: latest=false
   META_TAGS: |
     type=ref,event=tag,enable=${{ github.event_name == 'release' }}
     type=raw,value=beta,enable=${{ github.event_name == 'release' && contains(github.ref_name, 'beta') }}
@@ -40,18 +39,22 @@ env:
     type=raw,value=pr-${{ inputs.pr }},enable=${{ inputs.pr != '' }}
 
 jobs:
-  # Each architecture is built once on its own native runner. A publishing run pushes it by digest,
-  # untagged, and tests that digest; the publish job tags it only after every architecture passed.
+  # Each variant and architecture is built once on its own native runner. A publishing run pushes it
+  # by digest, untagged, and tests that digest; the publish job tags it only after every build passed.
   build:
-    name: build and e2e (${{ matrix.arch }})
+    name: build and e2e (${{ matrix.variant }}, ${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
+        arch: [amd64, arm64]
+        variant: [debian, distroless]
         include:
           - arch: amd64
             runner: ubuntu-24.04
           - arch: arm64
             runner: ubuntu-24.04-arm
+          - variant: distroless
+            suffix: -distroless
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -91,6 +94,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
+          target: ${{ matrix.variant }}
           load: true
           tags: cloudflare-warp-proxy:e2e
           build-args: WARP_VERSION=${{ steps.pin.outputs.version }}
@@ -103,7 +107,9 @@ jobs:
           images: |
             ${{ env.DOCKERHUB_IMAGE }}
             ${{ env.GHCR_IMAGE }}
-          flavor: ${{ env.META_FLAVOR }}
+          flavor: |
+            latest=false
+            ${{ matrix.suffix && format('suffix={0},onlatest=true', matrix.suffix) || '' }}
           tags: ${{ env.META_TAGS }}
       -
         name: Login to DockerHub
@@ -127,6 +133,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
+          target: ${{ matrix.variant }}
           platforms: linux/${{ matrix.arch }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: WARP_VERSION=${{ steps.pin.outputs.version }}
@@ -156,18 +163,24 @@ jobs:
         if: env.PUBLISH == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: digests-${{ matrix.arch }}
+          name: digests-${{ matrix.variant }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
           retention-days: 1
 
   publish:
+    name: publish (${{ matrix.variant }})
     needs: build
     if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        variant: [debian, distroless]
+        include:
+          - variant: distroless
+            suffix: -distroless
     permissions:
-      contents: write
-      actions: write
+      contents: read
       packages: write
       id-token: write
       attestations: write
@@ -177,7 +190,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: ${{ runner.temp }}/digests
-          pattern: digests-*
+          pattern: digests-${{ matrix.variant }}-*
           merge-multiple: true
       -
         name: Set up Docker Buildx
@@ -190,7 +203,9 @@ jobs:
           images: |
             ${{ env.DOCKERHUB_IMAGE }}
             ${{ env.GHCR_IMAGE }}
-          flavor: ${{ env.META_FLAVOR }}
+          flavor: |
+            latest=false
+            ${{ matrix.suffix && format('suffix={0},onlatest=true', matrix.suffix) || '' }}
           tags: ${{ env.META_TAGS }}
       -
         name: Only a release moves latest or beta
@@ -243,19 +258,52 @@ jobs:
           subject-digest: ${{ steps.index.outputs.dockerhub }}
           push-to-registry: true
           create-storage-record: false
-      # A release made with GITHUB_TOKEN fires no `release` event, so this cannot rebuild itself.
       -
-        name: Publish release
-        if: env.WARP_VERSION != ''
+        name: Record the GHCR index digest
         env:
-          GH_TOKEN: ${{ github.token }}
           DIGEST: ${{ steps.index.outputs.ghcr }}
         run: |
+          mkdir -p "$RUNNER_TEMP/index"
+          echo "$DIGEST" > "$RUNNER_TEMP/index/${{ matrix.variant }}"
+      -
+        name: Upload the GHCR index digest
+        uses: actions/upload-artifact@v7
+        with:
+          name: index-${{ matrix.variant }}
+          path: ${{ runner.temp }}/index/${{ matrix.variant }}
+          if-no-files-found: error
+          retention-days: 1
+
+  # A release made with GITHUB_TOKEN fires no `release` event, so this cannot rebuild itself.
+  release:
+    needs: publish
+    if: github.event_name == 'workflow_dispatch' && inputs.warp_version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      -
+        name: Download the GHCR index digests
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/index
+          pattern: index-*
+          merge-multiple: true
+      -
+        name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          debian=$(cat "$RUNNER_TEMP/index/debian")
+          distroless=$(cat "$RUNNER_TEMP/index/distroless")
           gh release create "$WARP_VERSION" -R "$GITHUB_REPOSITORY" \
             --title "$WARP_VERSION" \
             --notes "Image with WARP client \`$WARP_VERSION\`, built from $GITHUB_SHA by run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID.
 
-          GHCR index digest: \`$DIGEST\` (tags \`latest\`, \`$WARP_VERSION\`)."
+          GHCR index digests:
+          - \`$debian\` (tags \`latest\`, \`$WARP_VERSION\`)
+          - \`$distroless\` (tags \`latest-distroless\`, \`$WARP_VERSION-distroless\`)"
           # A workflow that only ever ran on a PR is listed as active, yet the tag may not contain it.
           if gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/perf.yml?ref=$WARP_VERSION" --silent 2>/dev/null; then
             gh workflow run perf.yml -R "$GITHUB_REPOSITORY" --ref "$WARP_VERSION"
