@@ -11,7 +11,7 @@ ROUNDS=${ROUNDS:-3}
 READY_TIMEOUT=${READY_TIMEOUT:-180}
 SETTLE_SECONDS=${SETTLE_SECONDS:-15}
 IDLE_SECONDS=${IDLE_SECONDS:-60}
-BULK_MB=${BULK_MB:-25}
+BULK_URL=${BULK_URL:-https://deb.debian.org/debian/dists/trixie/main/Contents-all.gz}
 BULK_COUNT=${BULK_COUNT:-2}
 REQUESTS=${REQUESTS:-200}
 CONCURRENCY=${CONCURRENCY:-20}
@@ -20,7 +20,6 @@ PORT=${PORT:-40000}
 
 PROXY=socks5h://127.0.0.1:$PORT
 TRACE_URL=https://www.cloudflare.com/cdn-cgi/trace
-BULK_URL="https://speed.cloudflare.com/__down?bytes=$((BULK_MB * 1000000))"
 NAME=warp-perf
 
 cleanup() { docker rm -f "$NAME" >/dev/null 2>&1 || true; }
@@ -53,7 +52,7 @@ wait_ready() {
 bulk_download() {
 	local bytes=0 got i
 	for ((i = 0; i < BULK_COUNT; i++)); do
-		got=$(curl -fsS -o /dev/null --max-time 120 -w '%{size_download}' -x "$PROXY" "$BULK_URL") ||
+		got=$(curl -fsS -o /dev/null --max-time 120 --retry 3 --retry-delay 10 -w '%{size_download}' -x "$PROXY" "$BULK_URL") ||
 			fail "bulk download through the proxy failed"
 		bytes=$((bytes + got))
 	done
