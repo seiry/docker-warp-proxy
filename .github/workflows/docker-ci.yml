@@ -252,10 +252,11 @@ jobs:
           DIGEST: ${{ steps.index.outputs.ghcr }}
         run: |
           gh release create "$WARP_VERSION" -R "$GITHUB_REPOSITORY" \
-            --title "cloudflare-warp $WARP_VERSION" \
-            --notes "Image with cloudflare-warp \`$WARP_VERSION\`, built from $GITHUB_SHA by run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID.
+            --title "$WARP_VERSION" \
+            --notes "Image with WARP client \`$WARP_VERSION\`, built from $GITHUB_SHA by run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID.
 
           GHCR index digest: \`$DIGEST\` (tags \`latest\`, \`$WARP_VERSION\`)."
-          if gh workflow view perf.yml -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          # A workflow that only ever ran on a PR is listed as active, yet the tag may not contain it.
+          if gh api "repos/$GITHUB_REPOSITORY/contents/.github/workflows/perf.yml?ref=$WARP_VERSION" --silent 2>/dev/null; then
             gh workflow run perf.yml -R "$GITHUB_REPOSITORY" --ref "$WARP_VERSION"
           fi
