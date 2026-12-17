@@ -1,4 +1,7 @@
-"""Compares the rounds test/perf/run.sh wrote and prints a Markdown report.
+"""Compares the pairs test/perf/run.sh wrote and prints a Markdown report.
+
+Each round is one pair, both images measured on the same host, so a pair's change is free of the
+differences between hosts; the report gates on the median of the per-pair changes.
 
 Usage: python3 test/perf/compare.py <out-dir> [title]. Exits 1 when a gated metric regressed.
 """
@@ -50,64 +53,86 @@ METRICS = [
 ]
 
 
-def load(out_dir):
-    rounds = {"baseline": [], "candidate": []}
+def load_pairs(out_dir):
+    rounds = {}
     for path in sorted(Path(out_dir).glob("*.json")):
         record = json.loads(path.read_text())
-        rounds[record["label"]].append(record)
-    for label, records in rounds.items():
-        if not records:
-            sys.exit(f"no {label} rounds in {out_dir}")
-    return rounds
+        rounds.setdefault(record["round"], {})[record["label"]] = record
+    pairs = [(r["baseline"], r["candidate"]) for _, r in sorted(rounds.items()) if len(r) == 2]
+    if not pairs:
+        sys.exit(f"no complete baseline/candidate pair in {out_dir}")
+    return pairs, len(rounds) - len(pairs)
 
 
-def regressed(metric, base, cand):
-    if not metric.gated:
-        return False
-    increase = cand - base
-    pct = increase / base * 100 if base else (float("inf") if increase > 0 else 0)
-    return increase > metric.max_increase_abs and pct > metric.max_increase_pct
+def pct_increase(base, cand):
+    if base:
+        return (cand - base) / base * 100
+    return float("inf") if cand > base else 0.0
 
 
-def change(base, cand):
-    if base == cand:
-        return "±0"
-    if not base:
-        return f"+{cand:g}"
-    return f"{(cand - base) / base * 100:+.1f}%"
+@dataclass(frozen=True)
+class Result:
+    base: float
+    cand: float
+    increase: float
+    pct: float
+
+    def regressed(self, metric):
+        return metric.gated and self.increase > metric.max_increase_abs and self.pct > metric.max_increase_pct
+
+    def change(self):
+        if self.increase == 0 and self.pct == 0:
+            return "±0"
+        if self.pct in (float("inf"), float("-inf")):
+            return f"{self.increase:+g}"
+        return f"{self.pct:+.1f}%"
+
+
+def compare(metric, pairs):
+    values = [(metric.value(b), metric.value(c)) for b, c in pairs]
+    return Result(
+        base=statistics.median(b for b, _ in values),
+        cand=statistics.median(c for _, c in values),
+        increase=statistics.median(c - b for b, c in values),
+        pct=statistics.median(pct_increase(b, c) for b, c in values),
+    )
 
 
 def main():
     out_dir = sys.argv[1]
     title = sys.argv[2] if len(sys.argv) > 2 else "Performance"
-    rounds = load(out_dir)
-    base0, cand0 = rounds["baseline"][0], rounds["candidate"][0]
+    pairs, incomplete = load_pairs(out_dir)
+    base0, cand0 = pairs[0]
 
     lines = [
         f"### {title}",
         "",
         f"Baseline `{base0['image']}` (warp {base0['warp_version']}) vs candidate "
-        f"`{cand0['image']}` (warp {cand0['warp_version']}), median of "
-        f"{len(rounds['candidate'])} alternating rounds each.",
+        f"`{cand0['image']}` (warp {cand0['warp_version']}), {len(pairs)} pair{"s" if len(pairs) > 1 else ""}, both images of a pair "
+        "measured on the same host.",
         "",
         "| Metric | Unit | Baseline | Candidate | Change | |",
         "|---|---|---:|---:|---:|---|",
     ]
     failures = []
     for metric in METRICS:
-        base = statistics.median(metric.value(r) for r in rounds["baseline"])
-        cand = statistics.median(metric.value(r) for r in rounds["candidate"])
-        bad = regressed(metric, base, cand)
+        result = compare(metric, pairs)
+        bad = result.regressed(metric)
         if bad:
             failures.append(metric.label)
         mark = "❌ regression" if bad else ("" if metric.gated else "info")
-        lines.append(f"| {metric.label} | {metric.unit} | {base:.2f} | {cand:.2f} | {change(base, cand)} | {mark} |")
+        lines.append(
+            f"| {metric.label} | {metric.unit} | {result.base:.2f} | {result.cand:.2f} | {result.change()} | {mark} |"
+        )
 
     lines += [
         "",
+        "Baseline and candidate are medians over the pairs; change is the median of the per-pair changes. "
         "Gated rows fail only when both limits in `test/perf/compare.py` are crossed (relative and absolute); "
         "`info` rows depend on the network and are not gated.",
     ]
+    if incomplete:
+        lines += ["", f"**Incomplete pairs left out:** {incomplete}"]
     if failures:
         lines += ["", f"**Regressed:** {', '.join(failures)}"]
     print("\n".join(lines))

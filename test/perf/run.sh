@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Measures the container's own cgroup (CPU and memory) for two images on this host, alternating
-# them each round so drift on the runner hits both. Usage: test/perf/run.sh <baseline> <candidate> <out-dir>
+# Measures the container's own cgroup (CPU and memory) for two images on this host, one pair per round,
+# alternating which goes first. Usage: test/perf/run.sh <baseline> <candidate> <out-dir>
 set -euo pipefail
 
 BASELINE=${1:?usage: test/perf/run.sh <baseline-image> <candidate-image> <out-dir>}
@@ -8,6 +8,7 @@ CANDIDATE=${2:?usage: test/perf/run.sh <baseline-image> <candidate-image> <out-d
 OUT=${3:?usage: test/perf/run.sh <baseline-image> <candidate-image> <out-dir>}
 
 ROUNDS=${ROUNDS:-3}
+FIRST_ROUND=${FIRST_ROUND:-1}
 READY_TIMEOUT=${READY_TIMEOUT:-180}
 SETTLE_SECONDS=${SETTLE_SECONDS:-15}
 IDLE_SECONDS=${IDLE_SECONDS:-60}
@@ -117,7 +118,7 @@ mkdir -p "$OUT"
 docker pull -q "$BASELINE" >/dev/null 2>&1 || docker image inspect "$BASELINE" >/dev/null || fail "no image $BASELINE"
 docker pull -q "$CANDIDATE" >/dev/null 2>&1 || docker image inspect "$CANDIDATE" >/dev/null || fail "no image $CANDIDATE"
 
-for ((round = 1; round <= ROUNDS; round++)); do
+for ((round = FIRST_ROUND; round < FIRST_ROUND + ROUNDS; round++)); do
 	if ((round % 2)); then
 		measure baseline "$BASELINE" "$round"
 		measure candidate "$CANDIDATE" "$round"

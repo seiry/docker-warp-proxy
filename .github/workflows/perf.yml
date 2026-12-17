@@ -33,11 +33,15 @@ env:
   TAG: ${{ github.event.release.tag_name || (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && github.ref_name) || '' }}
 
 jobs:
+  # Each pair runs both images on one runner, so its change is free of differences between runners;
+  # the compare job takes the median over the pairs.
   measure:
-    name: measure (${{ matrix.arch }})
+    name: measure (${{ matrix.arch }}, pair ${{ matrix.pair }})
     strategy:
       fail-fast: false
       matrix:
+        arch: [amd64, arm64]
+        pair: [1, 2, 3]
         include:
           - arch: amd64
             runner: ubuntu-24.04
@@ -85,7 +89,37 @@ jobs:
           exit 1
       -
         name: Measure baseline and candidate
+        env:
+          ROUNDS: 1
+          FIRST_ROUND: ${{ matrix.pair }}
         run: test/perf/run.sh "${{ steps.images.outputs.baseline }}" "${{ steps.images.outputs.candidate }}" perf-out
+      -
+        name: Upload the pair
+        uses: actions/upload-artifact@v7
+        with:
+          name: perf-pair-${{ matrix.arch }}-${{ matrix.pair }}
+          path: perf-out/
+
+  compare:
+    name: compare (${{ matrix.arch }})
+    needs: measure
+    if: always() && needs.measure.result != 'skipped'
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ubuntu-24.04
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@v7
+      -
+        name: Download the pairs
+        uses: actions/download-artifact@v8
+        with:
+          pattern: perf-pair-${{ matrix.arch }}-*
+          merge-multiple: true
+          path: perf-out
       -
         name: Compare
         run: |
@@ -95,19 +129,19 @@ jobs:
           cat "perf-${{ matrix.arch }}.md" >> "$GITHUB_STEP_SUMMARY"
           exit $status
       -
-        name: Upload results
+        name: Upload the report
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: perf-${{ matrix.arch }}
+          name: perf-report-${{ matrix.arch }}
           path: |
             perf-out/
             perf-${{ matrix.arch }}.md
           if-no-files-found: ignore
 
   release-notes:
-    needs: measure
-    if: always() && needs.measure.result != 'skipped' && github.event_name != 'pull_request'
+    needs: compare
+    if: always() && needs.compare.result != 'skipped' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -116,7 +150,7 @@ jobs:
         name: Download reports
         uses: actions/download-artifact@v8
         with:
-          pattern: perf-*
+          pattern: perf-report-*
           merge-multiple: true
       -
         name: Add the reports to the release notes
