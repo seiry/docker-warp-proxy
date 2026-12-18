@@ -1,5 +1,6 @@
 ARG DEBIAN_RELEASE=trixie
-FROM docker.io/debian:${DEBIAN_RELEASE}-slim
+ARG DISTROLESS_IMAGE=gcr.io/distroless/static-debian13
+FROM docker.io/debian:${DEBIAN_RELEASE}-slim AS debian
 
 ARG DEBIAN_RELEASE
 ENV DEBIAN_FRONTEND=noninteractive
@@ -61,8 +62,40 @@ RUN chmod +x /entrypoint.sh
 
 EXPOSE 40000/tcp
 
+# Plain HTTP: the probe only proves traffic leaves through WARP, and HTTPS would need the trust
+# store to hold a Zero Trust org's inspection CA, which the distroless image cannot install.
 HEALTHCHECK --interval=15s --timeout=10s --start-period=30s --retries=2 \
-  CMD curl -fsSL https://www.cloudflare.com/cdn-cgi/trace \
+  CMD curl -fsS http://www.cloudflare.com/cdn-cgi/trace \
   -x socks5h://127.0.0.1:40000 >/dev/null || exit 1
 
 ENTRYPOINT ["/entrypoint.sh"]
+
+FROM debian AS distroless-rootfs
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends busybox-static && \
+    rm -rf /var/lib/apt/lists/*
+COPY scripts/distroless-rootfs.sh /usr/local/bin/
+RUN distroless-rootfs.sh /rootfs /bin/warp-svc /bin/warp-cli /usr/bin/socat /usr/bin/curl /bin/busybox && \
+    for applet in sh grep sleep; do ln -s busybox "/rootfs/usr/bin/$applet"; done && \
+    mkdir -p /rootfs/var/lib/cloudflare-warp && \
+    chroot /rootfs /bin/sh -euc ' \
+        ldso=$(echo /usr/lib/*-linux-gnu/ld-linux*.so.*); \
+        for bin in warp-svc warp-cli socat curl; do \
+            libs=$("$ldso" --list "/usr/bin/$bin"); \
+            case $libs in *"not found"*) echo "$bin: $libs" >&2; exit 1 ;; esac; \
+        done; \
+        warp-cli --version; curl --version; socat -V; echo ok | grep -q ok; sleep 0' >/dev/null
+
+# Same binaries, entrypoint and contract as the Debian image, on a base that carries only data
+# files (CA bundle, tzdata, passwd): every library comes from the Debian stage above.
+FROM ${DISTROLESS_IMAGE} AS distroless
+COPY --from=distroless-rootfs /rootfs/ /
+COPY --chmod=755 entrypoint.sh /
+EXPOSE 40000/tcp
+HEALTHCHECK --interval=15s --timeout=10s --start-period=30s --retries=2 \
+  CMD curl -fsS http://www.cloudflare.com/cdn-cgi/trace \
+  -x socks5h://127.0.0.1:40000 >/dev/null || exit 1
+ENTRYPOINT ["/entrypoint.sh"]
+
+# The last stage is what a build without --target produces.
+FROM debian
